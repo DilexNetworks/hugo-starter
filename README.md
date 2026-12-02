@@ -12,24 +12,36 @@ provide:
 
 ---
 
-## Quick start (recommended)
+## Create a site
 
-Create a brand new Hugo site repo using the bootstrap script:
+Use Bash, Git, GitHub CLI (`gh`), Make, rsync, and tar. Configure your Git
+author name and email and sign in to GitHub with an account that can read the
+private `DilexNetworks/core-tooling` repository. The bootstrap uses the existing
+GitHub CLI sign-in for its downloads.
 
 ```bash
-curl -fsSL \
-  https://raw.githubusercontent.com/DilexNetworks/hugo-starter/main/utils/bootstrap.sh \
-  | bash -s -- my-new-site
+gh auth login --hostname github.com
+gh repo clone https://github.com/DilexNetworks/hugo-starter
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/hugo-starter/utils/bootstrap.sh" "$HOME/.local/bin/hugo-starter"
 ```
 
-This will:
+Keep the checkout where you cloned it so the link keeps working. Add
+`$HOME/.local/bin` to your `PATH` if needed, then run from any directory:
 
-- copy the starter Hugo site into a new directory
-- install the latest release of `core-tooling`
-- generate versioning files (`VERSION`, `.bumpversion.cfg`)
-- initialize a git repository and make an initial commit
+```bash
+hugo-starter my-new-site
+```
 
-After it completes:
+You can also run `/path/to/hugo-starter/utils/bootstrap.sh my-new-site` directly.
+The target must be new. The command resolves each latest published release to
+a commit, downloads both snapshots, initializes versioning files, and creates
+an initial Git commit. `CORE_MANIFEST.toml` records both pins. To select specific
+versions, set `STARTER_REF` to a tag, branch, or commit and `TOOLING_TAG` to a
+tooling tag before running the command. A failed release lookup stops creation
+and reports which repository to check.
+
+After bootstrapping:
 
 ```bash
 cd my-new-site
@@ -55,6 +67,7 @@ site/
 
 utils/
   bootstrap.sh        # one-shot project bootstrap script
+  install-tooling.sh  # authenticated tooling install and update
 
 Makefile              # enabled once core-tooling is installed
 .gitignore
@@ -74,11 +87,13 @@ This starter is designed to work with the **core process layer**:
   - release/versioning workflow
   - container-based Hugo helpers (optional)
 
-New projects vendor `core-tooling` locally so behavior is:
-
-- explicit
-- reviewable
-- pinned to a specific version
+New projects keep the vendored tooling under the Git-ignored `tooling/`
+directory. After cloning a generated site, run `make tooling` to restore the
+exact core-tooling commit in `CORE_MANIFEST.toml`. To change the pin, run
+`make tooling-update TOOLING_VERSION=vX.Y.Z` with the desired tag, then review
+the changes to `CORE_MANIFEST.toml`. For older starter refs whose Makefile lacks
+these targets, run `./scripts/install-tooling.sh` directly, with an optional
+tooling tag. Both operations require GitHub access.
 
 ---
 

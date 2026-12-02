@@ -1,219 +1,153 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# hugo-starter bootstrap script
-# Creates a new Hugo site repo based on this starter.
-# Does not modify hugo-starter itself.
+usage() {
+  echo "Usage: hugo-starter <target-directory>"
+}
 
-# Usage:
-#   curl -fsSL \
-#     https://raw.githubusercontent.com/DilexNetworks/hugo-starter/main/utils/bootstrap.sh \
-#     | bash -s -- my-new-site
-#
-# Optional env vars:
-#   ORG=...                      (default: DilexNetworks)
-#   STARTER_REPO=...             (default: hugo-starter)
-#   CORE_TOOLING_REPO=...        (default: core-tooling)
-#   STARTER_REF=...              (branch/tag/SHA; default: latest release tag)
-#   TOOLING_TAG=v0.1.1           (override latest release tag)
-
-TARGET_DIR="${1:-}"
-if [[ -z "${TARGET_DIR}" ]]; then
-  echo "Usage: $0 <target-dir>" >&2
+if [[ $# -eq 1 && ( $1 == --help || $1 == -h ) ]]; then
+  usage
+  exit
+fi
+if [[ $# -ne 1 || -z $1 ]]; then
+  usage >&2
   exit 2
 fi
 
-ORG="${ORG:-DilexNetworks}"
-STARTER_REPO="${STARTER_REPO:-hugo-starter}"
-CORE_TOOLING_REPO="${CORE_TOOLING_REPO:-core-tooling}"
-STARTER_REF="${STARTER_REF:-}"
-
-need_cmd() { command -v "$1" >/dev/null 2>&1 || { echo "❌ Missing required command: $1" >&2; exit 2; }; }
-
-need_cmd git
-need_cmd curl
-need_cmd python3
-need_cmd rsync
-need_cmd make
-
-latest_release_tag() {
-  local repo="$1"
-  python3 - "${repo}" <<'PY'
-import json
-import sys
-import urllib.request
-import urllib.error
-
-repo = sys.argv[1]
-url = f"https://api.github.com/repos/{repo}/releases/latest"
-req = urllib.request.Request(
-    url,
-    headers={
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "hugo-starter-bootstrap",
-    },
-)
-
-try:
-    with urllib.request.urlopen(req) as r:
-        data = json.load(r)
-except urllib.error.HTTPError:
-    # Common case: 404 when the repo has no GitHub Releases.
-    # Exit non-zero so the bash caller can fall back cleanly.
-    sys.exit(1)
-except Exception:
-    sys.exit(1)
-
-tag = data.get("tag_name")
-if not tag:
-    sys.exit(1)
-print(tag)
-PY
-}
-
-github_commit_sha() {
-  local repo="$1"  # e.g. DilexNetworks/core-tooling
-  local ref="$2"   # tag, branch, or sha
-  python3 - "${repo}" "${ref}" <<'PY'
-import json
-import sys
-import urllib.request
-import urllib.error
-
-repo, ref = sys.argv[1], sys.argv[2]
-url = f"https://api.github.com/repos/{repo}/commits/{ref}"
-req = urllib.request.Request(
-    url,
-    headers={
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "hugo-starter-bootstrap",
-    },
-)
-
-try:
-    with urllib.request.urlopen(req) as r:
-        data = json.load(r)
-except urllib.error.HTTPError:
-    sys.exit(1)
-except Exception:
-    sys.exit(1)
-
-sha = data.get("sha")
-if not sha:
-    sys.exit(1)
-print(sha)
-PY
-}
-
-# Resolve starter ref (latest release unless overridden)
-if [[ -z "${STARTER_REF}" ]]; then
-  echo "→ Resolving latest release for ${ORG}/${STARTER_REPO}"
-  if STARTER_REF="$(latest_release_tag "${ORG}/${STARTER_REPO}")"; then
-    :
-  else
-    echo "ℹ️  No releases found for ${ORG}/${STARTER_REPO}; falling back to 'main'"
-    STARTER_REF="main"
-  fi
+# Resolve the companion installer when invoked via a link in the user's PATH.
+script=${BASH_SOURCE[0]}
+while [[ -L $script ]]; do
+  link=$(readlink "$script")
+  case "$link" in
+    /*) script=$link ;;
+    *) script=$(dirname "$script")/$link ;;
+  esac
+done
+installer=$(CDPATH='' cd -- "$(dirname "$script")" && pwd)/install-tooling.sh
+if [[ ! -f $installer ]]; then
+  printf 'Error: Missing companion installer %s. Use the complete hugo-starter checkout.\n' "$installer" >&2
+  exit 1
 fi
-echo "→ Using starter ref: ${STARTER_REF}"
+# shellcheck source=utils/install-tooling.sh
+source "$installer"
 
-# Resolve tooling tag (latest release unless overridden)
-TOOLING_TAG="${TOOLING_TAG:-}"
-if [[ -z "${TOOLING_TAG}" ]]; then
-  echo "→ Resolving latest release for ${ORG}/${CORE_TOOLING_REPO}"
-  TOOLING_TAG="$(latest_release_tag "${ORG}/${CORE_TOOLING_REPO}")"
+target=$1
+[[ $target == /* ]] || target=$PWD/$target
+while [[ $target != / && $target == */ ]]; do target=${target%/}; done
+[[ ! -e $target && ! -L $target ]] || fail "Target path already exists: $target"
+
+require_commands gh git install make rsync tar
+if ! git var GIT_AUTHOR_IDENT >/dev/null || ! git var GIT_COMMITTER_IDENT >/dev/null; then
+  fail "Set up your Git author identity before creating a site (user.name and user.email)."
 fi
-echo "→ Using core-tooling tag: ${TOOLING_TAG}"
-TOOLING_SHA="$(github_commit_sha "${ORG}/${CORE_TOOLING_REPO}" "${TOOLING_TAG}")"
-echo "→ core-tooling commit: ${TOOLING_SHA}"
 
-# Create target directory
-if [[ -e "${TARGET_DIR}" ]]; then
-  echo "❌ Target path already exists: ${TARGET_DIR}" >&2
-  exit 2
+starter_repo=${ORG:-DilexNetworks}/${STARTER_REPO:-hugo-starter}
+tooling_repo=${ORG:-DilexNetworks}/${CORE_TOOLING_REPO:-core-tooling}
+validate_repo "$starter_repo"
+validate_repo "$tooling_repo"
+starter_ref=${STARTER_REF:-}
+tooling_tag=${TOOLING_TAG:-}
+[[ -z $starter_ref ]] || validate_ref "$starter_ref"
+[[ -z $tooling_tag ]] || validate_ref "$tooling_tag"
+
+GH_DEBUG='' GH_PROMPT_DISABLED=1 gh auth status --active --hostname github.com >/dev/null 2>&1 ||
+  fail "GitHub authentication check failed. Check your connection and run 'gh auth status --hostname github.com' or 'gh auth login --hostname github.com'."
+
+starter_lookup=$starter_ref
+if [[ -z $starter_ref ]]; then
+  starter_ref=$(latest_release "$starter_repo")
+  starter_lookup=refs/tags/$starter_ref
 fi
-mkdir -p "${TARGET_DIR}"
-cd "${TARGET_DIR}"
+if [[ -z $tooling_tag ]]; then
+  tooling_tag=$(latest_release "$tooling_repo")
+fi
+starter_sha=$(resolve_commit "$starter_repo" "$starter_lookup")
+tooling_sha=$(resolve_commit "$tooling_repo" "refs/tags/$tooling_tag")
 
-echo "→ Fetching starter: ${ORG}/${STARTER_REPO}@${STARTER_REF}"
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
-git clone --depth 1 --single-branch --branch "${STARTER_REF}" "https://github.com/${ORG}/${STARTER_REPO}.git" "${tmp}/starter"
-STARTER_SHA="$(git -C "${tmp}/starter" rev-parse HEAD)"
-echo "→ starter commit: ${STARTER_SHA}"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+project=$tmp/project
+printf 'Fetching %s@%s (%s)\n' "$starter_repo" "$starter_ref" "$starter_sha"
+download_snapshot "$starter_repo" "$starter_sha" "$project"
+[[ -d $project/site ]] || fail "The starter snapshot has no site/ directory."
 
-# Copy starter content into target (exclude .git)
-rsync -a --exclude .git "${tmp}/starter/" .
+mkdir -p "$project/scripts"
+install -m 755 "$installer" "$project/scripts/install-tooling.sh"
+ln -sf install-tooling.sh "$project/scripts/update-tooling.sh"
 
-# Ensure required dirs exist
-mkdir -p scripts tooling
-
-# Install core-tooling into this repo
-RAW_BASE="https://raw.githubusercontent.com/${ORG}/${CORE_TOOLING_REPO}/${TOOLING_TAG}"
-echo "→ Installing core-tooling from ${RAW_BASE}"
-curl -fsSL "${RAW_BASE}/scripts/install-tooling.sh" -o scripts/install-tooling.sh
-chmod +x scripts/install-tooling.sh
-./scripts/install-tooling.sh "${TOOLING_TAG}"
-
-# Optional updater
-curl -fsSL "${RAW_BASE}/scripts/update-tooling.sh" -o scripts/update-tooling.sh || true
-chmod +x scripts/update-tooling.sh || true
-
-# Write a provenance manifest for the generated repo
-GENERATED_AT="$(date -Iseconds)"
-cat > CORE_MANIFEST.toml <<EOF
-schema = "core.manifest/v1"
-generated_at = "${GENERATED_AT}"
-
-[components.hugo_starter]
-repo = "${ORG}/${STARTER_REPO}"
-ref = "${STARTER_REF}"
-commit = "${STARTER_SHA}"
-resolved_ref = "${STARTER_REF}"
-bootstrap_script = "utils/bootstrap.sh"
-copied_paths = ["site/"]
-
-[components.core_tooling]
-repo = "${ORG}/${CORE_TOOLING_REPO}"
-tag = "${TOOLING_TAG}"
-commit = "${TOOLING_SHA}"
-installed_to = "tooling/"
-EOF
-
-# Write a minimal root Makefile if the starter didn’t include one
-if [[ ! -f Makefile ]]; then
-  cat > Makefile <<'MAKEFILE'
+# Older published starters passed a fixed default tag to the installer.
+# Route their plain 'make tooling' through the recorded pin as well.
+if [[ -f $project/Makefile ]]; then
+  sed 's/^TOOLING_VERSION ?= v0\.1\.4$/TOOLING_VERSION ?=/' "$project/Makefile" > "$tmp/Makefile"
+  mv "$tmp/Makefile" "$project/Makefile"
+else
+  cat > "$project/Makefile" <<'MAKEFILE'
 SITE_DIR ?= site
+.DEFAULT_GOAL := help
+
+.PHONY: tooling tooling-update
+tooling:
+	@./scripts/install-tooling.sh "$(TOOLING_VERSION)"
+tooling-update: tooling
 
 include tooling/mk/core.mk
 include tooling/mk/help.mk
 include tooling/mk/doctor.mk
 include tooling/mk/git.mk
 include tooling/mk/release.mk
-
-# Optional (Hugo / container-based)
 include tooling/mk/container-hugo.mk
 
-# Hugo config lives under config/_default
 HUGO_CONFIG_ARGS ?= --config $(SITE_DIR)/config/_default/hugo.toml
 MAKEFILE
 fi
 
-# Initialize versioning files using templates (preferred)
-# If VERSION exists in starter, this is a no-op.
-make init-versioning >/dev/null 2>&1 || true
+generated_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+cat > "$project/CORE_MANIFEST.toml" <<EOF
+schema = "core.manifest/v1"
+generated_at = "$generated_at"
 
-# Initialize git repo (starter was copied without .git)
-git init -q
-git checkout -b main -q || true
-git add -A
-git commit -m "chore: bootstrap site from ${ORG}/${STARTER_REPO}@${STARTER_REF} + core-tooling ${TOOLING_TAG}" -q || true
+[components.hugo_starter]
+repo = "$starter_repo"
+ref = "$starter_ref"
+commit = "$starter_sha"
+resolved_ref = "$starter_ref"
+bootstrap_script = "utils/bootstrap.sh"
+copied_paths = ["site/"]
 
-echo ""
-echo "✅ Created ${TARGET_DIR}"
-echo "Next:"
-echo "  cd ${TARGET_DIR}"
-echo "  make help"
-echo "  make doctor"
-echo "  make build"
-echo "  make dev"
+[components.core_tooling]
+repo = "$tooling_repo"
+tag = "$tooling_tag"
+commit = "$tooling_sha"
+installed_to = "tooling/"
+EOF
+
+(
+  cd "$project"
+  install_tooling "$tooling_repo" "$tooling_tag" "$tooling_sha"
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+  version_from_starter=
+  if [[ -f VERSION && ! -e .bumpversion.cfg ]]; then
+    version_from_starter=$(< VERSION)
+  fi
+  make -s init-versioning || fail "Could not initialize site versioning."
+  if [[ $version_from_starter =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -f .bumpversion.cfg ]]; then
+    # Preserve the starter's VERSION when the tooling supplies a new config.
+    sed "s/^current_version = .*/current_version = $version_from_starter/" .bumpversion.cfg > "$tmp/bumpversion.cfg"
+    mv "$tmp/bumpversion.cfg" .bumpversion.cfg
+  fi
+  git init -q --initial-branch=main || fail "Could not initialize Git."
+  if ! git -c core.excludesFile=/dev/null check-ignore -q tooling/; then
+    printf '\n/tooling/\n' >> .gitignore
+  fi
+  git add -A || fail "Could not stage the generated site."
+  git commit -qm "chore: bootstrap site from $starter_repo@$starter_ref + core-tooling $tooling_tag" ||
+    fail "Could not create the initial Git commit."
+)
+
+# Leave the requested destination available for a retry until setup succeeds.
+mkdir -p -- "$(dirname "$target")"
+mkdir -- "$target" || fail "Could not create target directory: $target"
+rsync -a "$project/" "$target/" || fail "Could not copy the completed site to $target."
+
+printf '\nCreated %s\n' "$target"
+printf 'Next, run cd %q and make help.\n' "$target"

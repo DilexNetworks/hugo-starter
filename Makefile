@@ -18,20 +18,18 @@ HAVE_TOOLING := $(wildcard $(TOOLING_MK_DIR)/core.mk)
 
 ifeq ($(strip $(HAVE_TOOLING)),)
 $(warning ⚠️  Shared tooling is not installed (missing $(TOOLING_MK_DIR)/core.mk).)
-$(warning    Run: make tooling)
+$(warning    Run 'make tooling' in a generated site to reinstall its pinned tooling.)
 endif
 
 .PHONY: tooling tooling-update
 
-# Default tooling repo/ref can be overridden by env vars.
-TOOLING_REPO ?= https://github.com/DilexNetworks/core-tooling.git
-TOOLING_REF  ?= main
-# Tooling version (override with: make tooling TOOLING_VERSION=vX.Y.Z)
-TOOLING_VERSION ?= v0.1.4
+# Leave empty to reinstall the commit in CORE_MANIFEST.toml.
+TOOLING_VERSION ?=
 
 # Install tooling into ./tooling (no submodules).
 tooling:
-	@./scripts/install-tooling.sh $(TOOLING_VERSION)
+	@test -x ./scripts/install-tooling.sh || { echo "Create a site with utils/bootstrap.sh first." >&2; exit 1; }
+	@./scripts/install-tooling.sh "$(TOOLING_VERSION)"
 
 # Update tooling (re-run install script).
 tooling-update: tooling
